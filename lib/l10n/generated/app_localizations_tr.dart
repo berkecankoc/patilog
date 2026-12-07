@@ -356,6 +356,26 @@ class AppLocalizationsTr extends AppLocalizations {
   String get removePhoto => 'Fotoğrafı kaldır';
 
   @override
+  String get cropPhoto => 'Fotoğrafı kırp';
+
+  @override
+  String get cropPhotoHint =>
+      'Evcil hayvanınızı daireye yerleştirmek için fotoğrafı sürükleyin ve yakınlaştırın.';
+
+  @override
+  String get usePhoto => 'Fotoğrafı kullan';
+
+  @override
+  String get photoCropFailed => 'Fotoğraf kırpılamadı. Tekrar deneyin.';
+
+  @override
+  String get photoCropUnsupported => 'Bu fotoğraf kırpılamıyor.';
+
+  @override
+  String get photoAddedUncropped =>
+      'Bu fotoğraf kırpılamadığı için olduğu gibi eklendi.';
+
+  @override
   String get photoAccessDenied =>
       'Fotoğraf erişimi reddedildi. Ayarlardan izin verip tekrar deneyin.';
 
