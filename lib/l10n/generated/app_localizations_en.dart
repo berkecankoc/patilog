@@ -357,6 +357,25 @@ class AppLocalizationsEn extends AppLocalizations {
   String get removePhoto => 'Remove photo';
 
   @override
+  String get cropPhoto => 'Crop photo';
+
+  @override
+  String get cropPhotoHint => 'Drag and pinch to fit your pet in the circle.';
+
+  @override
+  String get usePhoto => 'Use photo';
+
+  @override
+  String get photoCropFailed => 'Couldn\'t crop the photo. Please try again.';
+
+  @override
+  String get photoCropUnsupported => 'This photo can\'t be cropped.';
+
+  @override
+  String get photoAddedUncropped =>
+      'This photo can\'t be cropped, so it was added as is.';
+
+  @override
   String get photoAccessDenied =>
       'Photo access was denied. Allow access in Settings and try again.';
 

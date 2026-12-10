@@ -758,6 +758,42 @@ abstract class AppLocalizations {
   /// **'Remove photo'**
   String get removePhoto;
 
+  /// Pet form photo crop action and the full-screen cropper title.
+  ///
+  /// In en, this message translates to:
+  /// **'Crop photo'**
+  String get cropPhoto;
+
+  /// No description provided for @cropPhotoHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Drag and pinch to fit your pet in the circle.'**
+  String get cropPhotoHint;
+
+  /// Confirms the cropped pet photo.
+  ///
+  /// In en, this message translates to:
+  /// **'Use photo'**
+  String get usePhoto;
+
+  /// No description provided for @photoCropFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t crop the photo. Please try again.'**
+  String get photoCropFailed;
+
+  /// No description provided for @photoCropUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'This photo can\'t be cropped.'**
+  String get photoCropUnsupported;
+
+  /// No description provided for @photoAddedUncropped.
+  ///
+  /// In en, this message translates to:
+  /// **'This photo can\'t be cropped, so it was added as is.'**
+  String get photoAddedUncropped;
+
   /// Photo permission failure with an actionable recovery explanation.
   ///
   /// In en, this message translates to:

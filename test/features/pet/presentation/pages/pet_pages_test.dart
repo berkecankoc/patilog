@@ -29,6 +29,8 @@ import 'package:patilog/features/pet/presentation/pages/pet_form_page.dart';
 import 'package:patilog/features/pet/presentation/pages/pet_detail_page.dart';
 import 'package:patilog/features/pet/presentation/pages/pet_list_page.dart';
 import 'package:patilog/features/pet/presentation/widgets/pet_image.dart';
+import 'package:patilog/features/pet/presentation/widgets/pet_photo_cropper.dart';
+import 'package:image/image.dart' as img;
 
 class MockRepository extends Mock implements PetRepository {}
 
@@ -266,6 +268,159 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byType(SnackBar), findsNothing);
     expect(find.text('Add photo'), findsOneWidget);
+  });
+
+  group('photo cropping', () {
+    const picker = MethodChannel('plugins.flutter.io/image_picker');
+    const paths = MethodChannel('plugins.flutter.io/path_provider');
+    late Directory directory;
+
+    setUp(() {
+      directory = Directory.systemTemp.createTempSync('pet-crop-test-');
+    });
+    tearDown(() => directory.deleteSync(recursive: true));
+
+    void mockChannels(WidgetTester tester, String pickedPath) {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(picker, (_) async => pickedPath);
+      messenger.setMockMethodCallHandler(paths, (call) async {
+        if (call.method == 'getTemporaryDirectory') return directory.path;
+        throw MissingPluginException();
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(picker, null);
+        messenger.setMockMethodCallHandler(paths, null);
+      });
+    }
+
+    /// Decoding, cropping and writing use real isolates and file IO.
+    Future<void> waitFor(WidgetTester tester, bool Function() done) async {
+      for (var i = 0; i < 300 && !done(); i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+      expect(done(), isTrue);
+    }
+
+    bool cropReady(WidgetTester tester) =>
+        find.widgetWithText(FilledButton, 'Use photo').evaluate().isNotEmpty &&
+        tester
+                .widget<FilledButton>(
+                  find.widgetWithText(FilledButton, 'Use photo'),
+                )
+                .onPressed !=
+            null;
+
+    Future<UpdatePetParams Function()> pumpEdit(WidgetTester tester) async {
+      final editable = pet.copyWith(name: 'Fluffy');
+      final update = MockUpdatePet();
+      when(() => update(editable, any())).thenAnswer(
+        (_) async => const Error(LocalDatabaseFailure('Could not save pet')),
+      );
+      final cubit = PetCubit(
+        MockRepository(),
+        MockCreatePet(),
+        update,
+        MockDeletePet(),
+      );
+      addTearDown(cubit.close);
+      await pumpPage(tester, PetFormPage(pet: editable), cubit, scale: 1);
+      return () =>
+          verify(() => update(editable, captureAny())).captured.single
+              as UpdatePetParams;
+    }
+
+    testWidgets(
+      'a picked photo joins the draft only after cropping and can be cropped again',
+      (tester) async {
+        final source = File('${directory.path}/picked.png')
+          ..writeAsBytesSync(
+            img.encodePng(
+              img.Image(width: 300, height: 200)
+                ..clear(img.ColorRgb8(200, 120, 40)),
+            ),
+          );
+        mockChannels(tester, source.path);
+        final saved = await pumpEdit(tester);
+
+        await revealFormField(
+          tester,
+          find.text('Add photo', skipOffstage: false),
+        );
+        await tester.tap(find.text('Add photo'));
+        await waitFor(tester, () => cropReady(tester));
+        await tester.tap(find.byTooltip('Cancel'));
+        await tester.pumpAndSettle();
+        expect(find.byType(PetPhotoCropper), findsNothing);
+        expect(find.text('Add photo'), findsOneWidget);
+
+        await tester.tap(find.text('Add photo'));
+        await waitFor(tester, () => cropReady(tester));
+        await tester.tap(find.text('Use photo'));
+        await waitFor(
+          tester,
+          () => find.byTooltip('Crop photo').evaluate().isNotEmpty,
+        );
+        final crops = directory
+            .listSync()
+            .whereType<File>()
+            .where((file) => file.path.contains('pet_crop_'))
+            .toList();
+        expect(crops, hasLength(1));
+
+        await tester.tap(find.byTooltip('Crop photo'));
+        await waitFor(tester, () => cropReady(tester));
+        await tester.tap(find.byTooltip('Cancel'));
+        await tester.pumpAndSettle();
+
+        await submitForm(tester);
+        await tester.pumpAndSettle();
+        final path = saved().sourceImagePath!;
+        expect(path, crops.single.path);
+        final cropped = img.decodeJpg(File(path).readAsBytesSync())!;
+        expect(cropped.width, cropped.height);
+
+        // Closing the form deletes the temporary pick and crop.
+        await tester.pumpWidget(const SizedBox());
+        await waitFor(
+          tester,
+          () => !source.existsSync() && !crops.single.existsSync(),
+        );
+      },
+    );
+
+    testWidgets('an undecodable picked photo is added as is with a notice', (
+      tester,
+    ) async {
+      final source = File('${directory.path}/picked.heic')
+        ..writeAsBytesSync('not an image'.codeUnits);
+      mockChannels(tester, source.path);
+      final saved = await pumpEdit(tester);
+
+      await revealFormField(
+        tester,
+        find.text('Add photo', skipOffstage: false),
+      );
+      await tester.tap(find.text('Add photo'));
+      await waitFor(
+        tester,
+        () => find
+            .text('This photo can\'t be cropped, so it was added as is.')
+            .evaluate()
+            .isNotEmpty,
+      );
+      expect(find.byType(PetPhotoCropper), findsNothing);
+      // The notice covers the fixed save action until dismissed.
+      ScaffoldMessenger.of(tester.element(find.byType(SnackBar)))
+          .hideCurrentSnackBar();
+      await tester.pumpAndSettle();
+
+      await submitForm(tester);
+      await tester.pumpAndSettle();
+      expect(saved().sourceImagePath, source.path);
+    });
   });
 
   testWidgets('photo retry callback is safe after leaving the form', (

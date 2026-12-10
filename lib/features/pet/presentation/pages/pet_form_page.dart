@@ -1,8 +1,11 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:patilog/core/l10n/app_number_formats.dart';
 import 'package:patilog/core/error/failure.dart';
 import 'package:patilog/l10n/generated/app_localizations.dart';
 import 'package:patilog/core/router/care_record_changes.dart';
+import 'package:patilog/core/storage/image_storage.dart';
 import 'package:patilog/core/router/pet_care_tab.dart';
 import 'package:patilog/core/widgets/app_multi_step_form.dart';
 import 'package:patilog/core/widgets/app_detail_field.dart';
@@ -25,17 +28,20 @@ import 'package:patilog/features/pet/presentation/cubit/pet_cubit.dart';
 import 'package:patilog/features/pet/presentation/cubit/pet_state.dart';
 import 'package:patilog/features/pet/presentation/extensions/pet_display_extensions.dart';
 import 'package:patilog/features/pet/presentation/widgets/pet_image.dart';
+import 'package:patilog/features/pet/presentation/widgets/pet_photo_cropper.dart';
 
 class _PetImageField extends StatelessWidget {
   final String? imagePath;
   final bool isStored;
   final VoidCallback onTap;
+  final VoidCallback onCrop;
   final VoidCallback onRemove;
 
   const _PetImageField({
     required this.imagePath,
     required this.isStored,
     required this.onTap,
+    required this.onCrop,
     required this.onRemove,
   });
 
@@ -43,35 +49,52 @@ class _PetImageField extends StatelessWidget {
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context);
     Widget photoField(Widget? photo) {
+      final avatar = SizedBox.square(
+        dimension: 120,
+        child: Material(
+          clipBehavior: Clip.antiAlias,
+          shape: const CircleBorder(),
+          color: Theme.of(context).colorScheme.surfaceContainerHighest,
+          child: Semantics(
+            label: photo == null ? strings.addPetPhoto : strings.changePetPhoto,
+            button: true,
+            child: InkWell(
+              onTap: onTap,
+              child:
+                  photo ??
+                  Center(
+                    child: Icon(
+                      Icons.add_a_photo_outlined,
+                      size: 32,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+            ),
+          ),
+        ),
+      );
       return Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          SizedBox.square(
-            dimension: 120,
-            child: Material(
-              clipBehavior: Clip.antiAlias,
-              shape: const CircleBorder(),
-              color: Theme.of(context).colorScheme.surfaceContainerHighest,
-              child: Semantics(
-                label: photo == null
-                    ? strings.addPetPhoto
-                    : strings.changePetPhoto,
-                button: true,
-                child: InkWell(
-                  onTap: onTap,
-                  child:
-                      photo ??
-                      Center(
-                        child: Icon(
-                          Icons.add_a_photo_outlined,
-                          size: 32,
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
-                      ),
+          if (photo == null)
+            avatar
+          else
+            // A corner badge keeps the action row and field height unchanged.
+            Stack(
+              clipBehavior: Clip.none,
+              children: [
+                avatar,
+                PositionedDirectional(
+                  end: -8,
+                  bottom: -8,
+                  child: IconButton.filledTonal(
+                    onPressed: onCrop,
+                    icon: const Icon(Icons.crop),
+                    tooltip: strings.cropPhoto,
+                  ),
                 ),
-              ),
+              ],
             ),
-          ),
           VerticalGap.sm,
           if (photo == null)
             TextButton(
@@ -144,9 +167,13 @@ class _PetFormPageState extends State<PetFormPage> {
 
   DateTime? _birthDate;
   String? _pickedImagePath;
+  // Picked and cropped files in the temporary directory; saving copies the
+  // draft photo into storage, so they are deleted when the form closes.
+  final _temporaryPhotoPaths = <String>{};
   Failure? _saveError;
   bool _allowPop = false;
   bool _confirmingDiscard = false;
+  bool _croppingPhoto = false;
   AppLocalizations get _strings => AppLocalizations.of(context);
   String? _initialWeightText;
   late final WeightUnit _weightUnit;
@@ -215,6 +242,9 @@ class _PetFormPageState extends State<PetFormPage> {
     _breedController.dispose();
     _weightController.dispose();
     _microchipIdController.dispose();
+    for (final path in _temporaryPhotoPaths) {
+      File(path).delete().ignore();
+    }
     super.dispose();
   }
 
@@ -285,19 +315,23 @@ class _PetFormPageState extends State<PetFormPage> {
   }
 
   Future<void> _pickImage() async {
-    if (!mounted || context.read<PetCubit>().state is PetLoading) return;
+    if (!mounted ||
+        _croppingPhoto ||
+        context.read<PetCubit>().state is PetLoading) {
+      return;
+    }
     try {
       final image = await _imagePicker.pickImage(
         source: ImageSource.gallery,
+        // The platform downscales first so cropping decodes quickly.
+        maxWidth: petPhotoSourceMaxSide.toDouble(),
+        maxHeight: petPhotoSourceMaxSide.toDouble(),
         imageQuality: 85,
         requestFullMetadata: false,
       );
 
-      if (image == null || !mounted) return;
-
-      setState(() {
-        _pickedImagePath = image.path;
-      });
+      if (image == null || !_keepTemporaryPhoto(image.path)) return;
+      await _cropImage(image.path, picked: true);
     } on PlatformException catch (error) {
       if (!mounted) return;
       final message = error.code == 'photo_access_denied'
@@ -315,6 +349,71 @@ class _PetFormPageState extends State<PetFormPage> {
           ),
         );
     }
+  }
+
+  /// Crops [path] into a new draft photo. Cancel keeps the current photo; a
+  /// newly picked photo that cannot be cropped is still added as is.
+  Future<void> _cropImage(String path, {required bool picked}) async {
+    if (_croppingPhoto) return;
+    _croppingPhoto = true;
+    try {
+      Uint8List? bytes;
+      try {
+        bytes = await File(path).readAsBytes();
+      } on FileSystemException {
+        bytes = null;
+      }
+      if (!mounted) return;
+      if (bytes == null || !canCropPetPhoto(bytes)) {
+        if (picked) setState(() => _pickedImagePath = path);
+        _showPhotoMessage(
+          picked ? _strings.photoAddedUncropped : _strings.photoCropUnsupported,
+        );
+        return;
+      }
+      final cropped = await showPetPhotoCropper(context, bytes);
+      if (cropped == null || !mounted) return;
+      final String croppedPath;
+      try {
+        croppedPath = await writeCroppedPetPhoto(cropped);
+      } on Exception {
+        if (mounted) _showPhotoMessage(_strings.photoCropFailed);
+        return;
+      }
+      if (_keepTemporaryPhoto(croppedPath)) {
+        setState(() => _pickedImagePath = croppedPath);
+      }
+    } finally {
+      _croppingPhoto = false;
+    }
+  }
+
+  /// Tracks a temporary photo for deletion when the form closes, or deletes
+  /// it now if the form already closed. Returns whether the form is mounted.
+  bool _keepTemporaryPhoto(String path) {
+    if (mounted) {
+      _temporaryPhotoPaths.add(path);
+      return true;
+    }
+    File(path).delete().ignore();
+    return false;
+  }
+
+  void _cropCurrentImage() {
+    final path = _pickedImagePath;
+    if (path == null || context.read<PetCubit>().state is PetLoading) return;
+    _cropImage(
+      path == widget.pet?.imagePath
+          ? context.read<ImageStorage>().resolvePath(path)
+          : path,
+      picked: false,
+    );
+  }
+
+  void _showPhotoMessage(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   void _leave({bool? result}) {
@@ -359,6 +458,7 @@ class _PetFormPageState extends State<PetFormPage> {
           imagePath: _pickedImagePath,
           isStored: _pickedImagePath == widget.pet?.imagePath,
           onTap: _pickImage,
+          onCrop: _cropCurrentImage,
           onRemove: () {
             setState(() {
               _pickedImagePath = null;
