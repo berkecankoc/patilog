@@ -111,7 +111,7 @@
   "changePhoto": "Fotoğrafı değiştir",
   "removePhoto": "Fotoğrafı kaldır",
   "cropPhoto": "Fotoğrafı kırp",
-  "cropPhotoHint": "Evcil hayvanınızı daireye yerleştirmek için fotoğrafı sürükleyin ve yakınlaştırın.",
+  "cropPhotoHint": "Dostunuzu daireye yerleştirmek için fotoğrafı sürükleyin ve yakınlaştırın.",
   "usePhoto": "Fotoğrafı kullan",
   "photoCropFailed": "Fotoğraf kırpılamadı. Tekrar deneyin.",
   "photoCropUnsupported": "Bu fotoğraf kırpılamıyor.",

@@ -381,6 +381,13 @@ void main() {
         expect(path, crops.single.path);
         final cropped = img.decodeJpg(File(path).readAsBytesSync())!;
         expect(cropped.width, cropped.height);
+
+        // Closing the form deletes the temporary pick and crop.
+        await tester.pumpWidget(const SizedBox());
+        await waitFor(
+          tester,
+          () => !source.existsSync() && !crops.single.existsSync(),
+        );
       },
     );
 

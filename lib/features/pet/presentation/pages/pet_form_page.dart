@@ -167,6 +167,9 @@ class _PetFormPageState extends State<PetFormPage> {
 
   DateTime? _birthDate;
   String? _pickedImagePath;
+  // Picked and cropped files in the temporary directory; saving copies the
+  // draft photo into storage, so they are deleted when the form closes.
+  final _temporaryPhotoPaths = <String>{};
   Failure? _saveError;
   bool _allowPop = false;
   bool _confirmingDiscard = false;
@@ -239,6 +242,9 @@ class _PetFormPageState extends State<PetFormPage> {
     _breedController.dispose();
     _weightController.dispose();
     _microchipIdController.dispose();
+    for (final path in _temporaryPhotoPaths) {
+      File(path).delete().ignore();
+    }
     super.dispose();
   }
 
@@ -318,13 +324,13 @@ class _PetFormPageState extends State<PetFormPage> {
       final image = await _imagePicker.pickImage(
         source: ImageSource.gallery,
         // The platform downscales first so cropping decodes quickly.
-        maxWidth: 2048,
-        maxHeight: 2048,
+        maxWidth: petPhotoSourceMaxSide.toDouble(),
+        maxHeight: petPhotoSourceMaxSide.toDouble(),
         imageQuality: 85,
         requestFullMetadata: false,
       );
 
-      if (image == null || !mounted) return;
+      if (image == null || !_keepTemporaryPhoto(image.path)) return;
       await _cropImage(image.path, picked: true);
     } on PlatformException catch (error) {
       if (!mounted) return;
@@ -374,10 +380,23 @@ class _PetFormPageState extends State<PetFormPage> {
         if (mounted) _showPhotoMessage(_strings.photoCropFailed);
         return;
       }
-      if (mounted) setState(() => _pickedImagePath = croppedPath);
+      if (_keepTemporaryPhoto(croppedPath)) {
+        setState(() => _pickedImagePath = croppedPath);
+      }
     } finally {
       _croppingPhoto = false;
     }
+  }
+
+  /// Tracks a temporary photo for deletion when the form closes, or deletes
+  /// it now if the form already closed. Returns whether the form is mounted.
+  bool _keepTemporaryPhoto(String path) {
+    if (mounted) {
+      _temporaryPhotoPaths.add(path);
+      return true;
+    }
+    File(path).delete().ignore();
+    return false;
   }
 
   void _cropCurrentImage() {

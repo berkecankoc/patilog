@@ -360,7 +360,7 @@ class AppLocalizationsTr extends AppLocalizations {
 
   @override
   String get cropPhotoHint =>
-      'Evcil hayvanınızı daireye yerleştirmek için fotoğrafı sürükleyin ve yakınlaştırın.';
+      'Dostunuzu daireye yerleştirmek için fotoğrafı sürükleyin ve yakınlaştırın.';
 
   @override
   String get usePhoto => 'Fotoğrafı kullan';

@@ -1,5 +1,7 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:crop_your_image/crop_your_image.dart';
 import 'package:flutter/material.dart';
@@ -12,6 +14,50 @@ import 'package:patilog/l10n/generated/app_localizations.dart';
 
 /// Longest side of a cropped pet photo; avatars render far smaller.
 const petPhotoMaxSide = 1024;
+
+/// Longest side of a photo shown in the cropper. Picks are downscaled to it
+/// by the platform; photos saved at full camera resolution by earlier
+/// versions are downscaled by [downscalePetPhoto] before re-cropping.
+const petPhotoSourceMaxSide = 2048;
+
+/// Returns [bytes] as a PNG whose longest side is at most
+/// [petPhotoSourceMaxSide], decoded by the platform at the smaller size so a
+/// large photo never decodes at full resolution. Returns [bytes] unchanged
+/// when they are small enough or the platform cannot decode them.
+Future<Uint8List> downscalePetPhoto(Uint8List bytes) async {
+  ui.ImmutableBuffer? buffer;
+  ui.ImageDescriptor? descriptor;
+  try {
+    buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+    descriptor = await ui.ImageDescriptor.encoded(buffer);
+    final width = descriptor.width;
+    final height = descriptor.height;
+    if (math.max(width, height) <= petPhotoSourceMaxSide) return bytes;
+    // One target side keeps the aspect ratio, including EXIF rotation.
+    final codec = await descriptor.instantiateCodec(
+      targetWidth: width >= height ? petPhotoSourceMaxSide : null,
+      targetHeight: height > width ? petPhotoSourceMaxSide : null,
+    );
+    try {
+      final frame = await codec.getNextFrame();
+      try {
+        final data = await frame.image.toByteData(
+          format: ui.ImageByteFormat.png,
+        );
+        return data == null ? bytes : data.buffer.asUint8List();
+      } finally {
+        frame.image.dispose();
+      }
+    } finally {
+      codec.dispose();
+    }
+  } on Exception {
+    return bytes;
+  } finally {
+    descriptor?.dispose();
+    buffer?.dispose();
+  }
+}
 
 /// Whether [bytes] use a format the cropper can decode. The cropper never
 /// finishes loading undecodable data (such as HEIC), so check first.
@@ -53,6 +99,10 @@ class _PetPhotoCropperState extends State<PetPhotoCropper> {
   final _controller = CropController();
   var _status = CropStatus.nothing;
   var _failed = false;
+  double? _viewportSide;
+  // Large photos are downscaled behind the progress indicator.
+  late final Future<Uint8List> _source = downscalePetPhoto(widget.image)
+      .catchError((Object _) => widget.image);
 
   void _crop() {
     if (_status != CropStatus.ready) return;
@@ -98,39 +148,66 @@ class _PetPhotoCropperState extends State<PetPhotoCropper> {
           Expanded(
             child: ColoredBox(
               color: Colors.black,
-              child: Crop(
-                image: widget.image,
-                controller: _controller,
-                onCropped: _cropped,
-                onStatusChanged: (status) {
-                  if (mounted) setState(() => _status = status);
-                },
-                withCircleUi: true,
-                interactive: true,
-                fixCropRect: true,
-                // The photo scales to cover the viewport; the guide spans
-                // most of its shorter side.
-                initialRectBuilder: InitialRectBuilder.withBuilder((
-                  viewport,
-                  _,
-                ) {
-                  final side = viewport.shortestSide * 0.85;
-                  return Rect.fromCenter(
-                    center: viewport.center,
-                    width: side,
-                    height: side,
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final side = constraints.biggest.shortestSide * 0.85;
+                  if (side != _viewportSide) {
+                    final restarted = _viewportSide != null;
+                    _viewportSide = side;
+                    if (restarted) {
+                      // The restarted cropper parses the photo again; keep
+                      // Use photo disabled until it reports ready.
+                      _status = CropStatus.nothing;
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted) setState(() {});
+                      });
+                    }
+                  }
+                  // The photo scales to cover a square viewport and the guide
+                  // fills it, so the guide starts at the photo's largest
+                  // centered square: re-cropping a square photo without
+                  // zooming keeps all of it. The cropper keeps its first
+                  // viewport size, so a new size (rotation) starts it again.
+                  final progress = Center(
+                    child: CircularProgressIndicator(
+                      semanticsLabel: strings.cropPhoto,
+                    ),
                   );
-                }),
-                // The guide is fixed, so resize handles would mislead.
-                cornerDotBuilder: (_, _) => const SizedBox.shrink(),
-                baseColor: Colors.black,
-                maskColor: Colors.black54,
-                imageCropper: const _PetPhotoImageCropper(),
-                progressIndicator: Center(
-                  child: CircularProgressIndicator(
-                    semanticsLabel: strings.cropPhoto,
-                  ),
-                ),
+                  return FutureBuilder(
+                    future: _source,
+                    builder: (context, snapshot) {
+                      final image = snapshot.data;
+                      if (image == null) return progress;
+                      return Center(
+                        child: SizedBox.square(
+                          dimension: side,
+                          child: Crop(
+                            key: ValueKey(side),
+                            image: image,
+                            controller: _controller,
+                            onCropped: _cropped,
+                            onStatusChanged: (status) {
+                              if (mounted) setState(() => _status = status);
+                            },
+                            withCircleUi: true,
+                            interactive: true,
+                            fixCropRect: true,
+                            initialRectBuilder: InitialRectBuilder.withBuilder(
+                              (viewport, _) => viewport,
+                            ),
+                            // The guide is fixed, so resize handles would
+                            // mislead.
+                            cornerDotBuilder: (_, _) => const SizedBox.shrink(),
+                            baseColor: Colors.black,
+                            maskColor: Colors.black54,
+                            imageCropper: const _PetPhotoImageCropper(),
+                            progressIndicator: progress,
+                          ),
+                        ),
+                      );
+                    },
+                  );
+                },
               ),
             ),
           ),
@@ -185,10 +262,10 @@ Uint8List _cropRect(
 }) {
   var cropped = img.copyCrop(
     original,
-    x: topLeft.dx.toInt(),
-    y: topLeft.dy.toInt(),
-    width: size.width.toInt(),
-    height: size.height.toInt(),
+    x: topLeft.dx.round(),
+    y: topLeft.dy.round(),
+    width: size.width.round(),
+    height: size.height.round(),
   );
   if (cropped.width > petPhotoMaxSide || cropped.height > petPhotoMaxSide) {
     cropped = img.copyResize(
